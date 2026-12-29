@@ -1,0 +1,5 @@
+target/
+# The finished app with its own settings and log
+/OrangeDuck Image Clicker/
+settings.txt
+log.txt
