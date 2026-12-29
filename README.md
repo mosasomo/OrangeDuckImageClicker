@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/banner.webp" alt="OrangeDuck Image Clicker: a muscular orange duck pressing a big orange button">
+  <img src="docs/banner.webp" alt="OrangeDuck Image Clicker">
 </p>
 
 <p align="center">
