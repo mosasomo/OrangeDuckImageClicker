@@ -9,8 +9,12 @@ pub fn explain(set: &Settings, folder: &Path, path: &Path) -> (String, String) {
     if let Some(p) = problem { return (p, String::new()); }
     if det.uses_image() {
         let hit = det.find(&img.px, img.w, img.h);
+        if let (Some(b), Some(m)) = (hit, det.best) {
+            let p = det.target(b);
+            return (format!("FOUND. {:.0}% match. Target pixel ({}, {}).", m.score * 100.0, p.x, p.y), String::new());
+        }
         let score = det.best.map_or("Nothing similar was seen.".into(), |b| format!("Best match: {:.0}% at {},{}. It needs {}% (image_match).", b.score * 100.0, b.x + b.w / 2, b.y + b.h / 2, set.image_match));
-        return (if hit.is_some() { format!("FOUND. {score}") } else { format!("NOT found. {score}") }, String::new());
+        return (format!("NOT found. {score}"), String::new());
     }
     let (mut small, mut lines) = (0, Vec::new());
     let hit = det.scan(&img.px, img.w, img.h, |[x, y, w, h], verdict| match verdict {

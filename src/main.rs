@@ -19,7 +19,7 @@ use detect::{Button, Detector};
 use display::{Moved, VirtualScreen};
 use game::{find_game, game_area, search_area};
 use overlay::Overlay;
-use settings::{Key, Settings, SettingsFile};
+use settings::{Press, Key, Settings, SettingsFile};
 use sound::{Player, Sound};
 use std::{mem::{size_of, zeroed}, ptr::{null, null_mut}, thread::sleep, time::{Duration, Instant}};
 use windows_sys::Win32::{
@@ -129,20 +129,53 @@ unsafe fn mouse(flags: MOUSE_EVENT_FLAGS, x: i32, y: i32) {
     SendInput(1, &i, size_of::<INPUT>() as i32);
 }
 
-/// Presses the button, then can put the cursor back where it was.
-unsafe fn press(b: Button, hold_ms: u32, move_back: bool) {
+fn mouse_pair(action: Press) -> Option<(MOUSE_EVENT_FLAGS, MOUSE_EVENT_FLAGS)> {
+    match action {
+        Press::Left => Some((MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP)),
+        Press::Right => Some((MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)),
+        Press::Middle => Some((MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP)),
+        Press::Keyboard(_) => None,
+    }
+}
+
+unsafe fn send_press(game: HWND, b: Button, action: Press, hold: u32, wait: u32) -> bool {
+    let pause = |ms: u32| sleep(Duration::from_millis(ms as u64));
+    if GetForegroundWindow() != game { return false; }
+    if let Some((down, up)) = mouse_pair(action) {
+        // Roblox needs real movement over the button before it accepts a click.
+        mouse(0, b.x + 3, b.y);
+        pause(wait);
+        mouse(0, b.x, b.y);
+        pause(wait);
+        if GetForegroundWindow() != game { return false; }
+        mouse(down, b.x, b.y);
+        pause(hold);
+        mouse(up, b.x, b.y);
+    } else if let Press::Keyboard(k) = action {
+        if [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN, k.vk as u16]
+            .iter().any(|&vk| GetAsyncKeyState(vk as i32) < 0) { return false; }
+        let mut input: INPUT = zeroed();
+        input.r#type = INPUT_KEYBOARD;
+        input.Anonymous.ki.wVk = k.vk as u16;
+        input.Anonymous.ki.wScan = MapVirtualKeyW(k.vk, MAPVK_VK_TO_VSC) as u16;
+        if matches!(k.vk as u16, VK_INSERT | VK_DELETE | VK_HOME | VK_END | VK_PRIOR | VK_NEXT) {
+            input.Anonymous.ki.dwFlags = KEYEVENTF_EXTENDEDKEY;
+        }
+        if SendInput(1, &input, size_of::<INPUT>() as i32) == 0 { return false; }
+        pause(hold);
+        input.Anonymous.ki.dwFlags |= KEYEVENTF_KEYUP;
+        SendInput(1, &input, size_of::<INPUT>() as i32);
+    }
+    pause(wait);
+    true
+}
+
+unsafe fn press(game: HWND, b: Button, set: &Settings) -> bool {
     let mut old: POINT = zeroed();
-    GetCursorPos(&mut old);
-    // Roblox needs to see real movement on the button before it accepts a click.
-    mouse(0, b.x + 3, b.y);
-    sleep(Duration::from_millis(16));
-    mouse(0, b.x, b.y);
-    sleep(Duration::from_millis(16));
-    mouse(MOUSEEVENTF_LEFTDOWN, b.x, b.y);
-    sleep(Duration::from_millis(hold_ms as u64));
-    mouse(MOUSEEVENTF_LEFTUP, b.x, b.y);
-    sleep(Duration::from_millis(16));
-    if move_back { mouse(0, old.x, old.y); }
+    let restore = set.move_mouse_back && mouse_pair(set.on_find).is_some() && GetCursorPos(&mut old) != 0;
+    let sent = send_press(game, b, set.on_find, set.hold_ms, 16);
+    if restore { mouse(0, old.x, old.y); }
+    sent
 }
 
 /// Brings a window to the front and waits until it is there.
@@ -176,24 +209,15 @@ unsafe fn bring_to_front(hwnd: HWND) -> bool {
 
 /// Presses while another program is in use: switch to the game, press, and switch back.
 /// What the user types or does with the mouse meanwhile is handed over afterwards.
-unsafe fn press_covered(game: HWND, b: Button, hold_ms: u32, wait_ms: u32) -> bool {
+unsafe fn press_covered(game: HWND, b: Button, set: &Settings, wait_ms: u32) -> bool {
     let guard = guard::Guard::start();
     let before = GetForegroundWindow();
     let mut old: POINT = zeroed();
     GetCursorPos(&mut old);
-    let pause = |ms: u32| sleep(Duration::from_millis(ms as u64));
-    let ready = bring_to_front(game);
-    if ready {
-        pause(wait_ms);
-        mouse(0, b.x + 3, b.y);
-        pause(wait_ms);
-        mouse(0, b.x, b.y);
-        pause(wait_ms);
-        mouse(MOUSEEVENTF_LEFTDOWN, b.x, b.y);
-        pause(hold_ms.max(wait_ms)); // shorter presses can fall between two frames
-        mouse(MOUSEEVENTF_LEFTUP, b.x, b.y);
-        pause(wait_ms);
-    }
+    let ready = bring_to_front(game) && {
+        sleep(Duration::from_millis(wait_ms as u64));
+        send_press(game, b, set.on_find, set.hold_ms.max(wait_ms), wait_ms)
+    };
     if !before.is_null() && IsWindow(before) != 0 { bring_to_front(before); }
     let (dx, dy) = guard.moved();
     mouse(0, old.x + dx, old.y + dy);
@@ -330,7 +354,7 @@ fn main() {
                 settings_check = after(1000);
                 let changed = file.changed();
                 let now = file.picture_time(changed.as_ref().unwrap_or(&set));
-                if now != picture && changed.is_none() { det = load_detector(&set, &file); }
+                if now != picture && changed.as_ref().is_none_or(|new| new == &set) { det = load_detector(&set, &file); }
                 picture = now;
                 if let Some(new) = changed {
                     let old = std::mem::replace(&mut set, new);
@@ -447,22 +471,29 @@ fn main() {
             let thick = set.box_thickness.clamp(1, 50) as i32;
             if set.show_box && !covered { frame.show(b.x, b.y, (b.w, b.h), set.box_found_color.bgr(), thick); }
             if clicking {
+                let target = det.target(b);
+                if let Press::Keyboard(k) = set.on_find {
+                    if shortcuts(&set).iter().any(|&(shortcut, _)| shortcut == k) {
+                        next = after(500);
+                        continue;
+                    }
+                }
                 if covered {
                     // Do not interrupt a mouse drag, and wait up to half a second for a pause in typing.
-                    let held = [VK_LBUTTON, VK_RBUTTON].iter().any(|&k| GetAsyncKeyState(k as i32) < 0);
+                    let held = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().any(|&k| GetAsyncKeyState(k as i32) < 0);
                     let busy = idle_ms() < 300 && seen_since.elapsed() < Duration::from_millis(500);
                     if held || busy {
                         next = after(50);
                         continue;
                     }
-                    if !press_covered(game, b, set.hold_ms, set.switch_wait_ms.clamp(1, 200)) {
-                        say!("Could not switch to the game.");
+                    if !press_covered(game, target, &set, set.switch_wait_ms.clamp(1, 200)) {
+                        say!("Press skipped. Check game focus and held keys.");
                         next = after(500);
                         continue;
                     }
                     next = after(set.after_press_ms.max(300));
                 } else {
-                    press(b, set.hold_ms, set.move_mouse_back);
+                    if !press(game, target, &set) { next = after(50); continue; }
                     next = after(set.after_press_ms);
                 }
                 presses += 1;
@@ -478,6 +509,14 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn actions_pair_down_and_up() {
+        assert_eq!(mouse_pair(Press::Left), Some((MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP)));
+        assert_eq!(mouse_pair(Press::Middle), Some((MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP)));
+        assert_eq!(mouse_pair(Press::Right), Some((MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)));
+        assert_eq!(mouse_pair(Press::Keyboard(Settings::default().key_pause)), None);
+    }
 
     /// Captures and scans the real screen at the normal rate for 5 seconds. Never clicks.
     #[test]

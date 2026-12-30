@@ -25,7 +25,7 @@
 
 1. **Watch.** It takes a picture of the game window many times a second, even when other windows cover it.
 2. **Find.** It looks for the round orange button by colour and shape, or for **any picture you give it**.
-3. **Press.** It clicks the middle, then puts your mouse back where it was.
+3. **Press.** It clicks the center or a pixel you choose, then puts your mouse back. You can also send a keyboard key instead.
 
 It is made for the orange **PUMP** button in a Roblox gym game. For another button or game, add your own picture and choose the game from the list of running apps.
 
@@ -72,7 +72,9 @@ Roblox ignores clicks while it isn't the active window. So the duck switches to 
 ![The settings window: presets, fake monitor, image and search area](docs/settings.webp)
 
 - **Presets:** Recommended, Fastest, Low CPU, Fake monitor AFK and Watch only, plus your own
+- Under **Pressing** → **On find**, choose Left, Right, Middle or Key. To use the keyboard, select **Key** and press the key you want to send.
 - **Your own picture:** choose a file, drop it on the window, or paste it with `Ctrl` + `V`
+- **Click point** — Click the picture preview on the Image page, then use the arrow keys for one-pixel adjustments. **Center** resets the point. Mouse clicks follow that point when the match moves or changes size. Keyboard actions ignore it.
 - **Search area:** draw a box on the screen so it only looks there
 - **Sounds:** hear when the button is found, when it is pressed, and when the game closes
 - **Box:** a frame around the button, yellow when found and green when pressed

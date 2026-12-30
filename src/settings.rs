@@ -5,7 +5,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 /// What sort of control the settings window shows.
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Kind { Switch, Number, Text, Color, Key }
+pub enum Kind { Switch, Number, Text, Color, Key, Press }
 
 /// Describes one setting for the settings window.
 #[allow(dead_code)]
@@ -102,6 +102,55 @@ impl std::fmt::Display for Key {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str(&self.write()) }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Press { Left, Right, Middle, Keyboard(Key) }
+
+impl Value for Press {
+    const KIND: Kind = Kind::Press;
+    fn read(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "left" => Some(Self::Left),
+            "right" => Some(Self::Right),
+            "middle" => Some(Self::Middle),
+            _ => Key::read(s).filter(|k| k.mods == 0).map(Self::Keyboard),
+        }
+    }
+    fn write(&self) -> String {
+        match self {
+            Self::Left => "Left".into(), Self::Right => "Right".into(),
+            Self::Middle => "Middle".into(), Self::Keyboard(k) => k.write(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Pixel(pub Option<(usize, usize)>);
+
+impl Value for Pixel {
+    const KIND: Kind = Kind::Text;
+    fn read(s: &str) -> Option<Self> {
+        if s.eq_ignore_ascii_case("center") { return Some(Self(None)); }
+        let (x, y) = s.split_once(',')?;
+        Some(Self(Some((x.trim().parse().ok()?, y.trim().parse().ok()?))))
+    }
+    fn write(&self) -> String {
+        self.0.map_or_else(|| "center".into(), |(x,y)| format!("{x},{y}"))
+    }
+}
+
+impl Pixel {
+    pub fn at(self, (w,h): (usize,usize)) -> (usize,usize) {
+        self.0.filter(|&(x,y)| x < w && y < h).unwrap_or((w/2,h/2))
+    }
+    #[allow(dead_code)]
+    pub fn scaled(self, source: (usize,usize), (w,h): (usize,usize)) -> (usize,usize) {
+        if self.0.is_none() { return (w/2,h/2); }
+        let (x,y) = self.at(source);
+        let scale = |p: usize, src: usize, dst: usize| (p * (dst-1) + (src-1)/2) / (src-1);
+        (scale(x,source.0,w), scale(y,source.1,h))
+    }
+}
+
 /// Settings that were renamed still work under their old name.
 pub fn current_name(name: &str) -> &str { if name == "hidden_screen" { "fake_monitor" } else { name } }
 
@@ -186,6 +235,7 @@ settings! {
 
     ["Pressing"]
     click: bool = true, "off = only show the box and play sounds, never press";
+    on_find: Press = Press::Left, "mouse button or single key to press when a match is found";
     check_every_ms: u32 = 1, "wait between screen checks; higher uses less CPU, 100 is good for AFK";
     after_press_ms: u32 = 50, "wait after a press before looking again";
     hold_ms: u32 = 35, "how long the mouse button is held; try 60 if presses do not register";
@@ -203,6 +253,7 @@ settings! {
 
     ["Image (look for your own picture instead of the orange button)"]
     image: String = "none".into(), "picture file next to this one, or none. With a picture, the colour and shape settings are not used";
+    click_pixel: Pixel = Pixel(None), "center or zero-based x,y in the original image";
     image_match: u32 = 80, "how alike it must be, in percent; lower finds more, but also wrong things";
     image_round: bool = false, "ignore the corners of the picture, for round buttons";
     image_size_range: u32 = 0, "also look for it this much bigger and smaller, in percent; slower";
@@ -290,6 +341,22 @@ impl SettingsFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn press_and_pixel() {
+        for name in ["Left", "Right", "Middle", "Space", "E", "F8"] {
+            let mut s = Settings::default();
+            assert!(s.set("on_find", name));
+            assert!(s.set("click_pixel", "99,0"));
+            assert_eq!(s.get("on_find"), name);
+            assert_eq!(s.click_pixel.scaled((100,80),(50,40)), (49,0));
+            assert_eq!(Settings::parse(&s.to_text()), (s,vec![],false));
+        }
+        let mut s = Settings::default();
+        assert!(!s.set("on_find","Ctrl+B"));
+        assert!(!s.set("click_pixel","-1,3"));
+        assert_eq!(s.click_pixel.scaled((30,40),(20,32)), (10,16));
+    }
 
     #[test]
     fn round_trip() {

@@ -81,7 +81,12 @@ impl Own {
 
     /// Settings the preset does not mention, such as ones added later, keep their value.
     pub fn load(&self, name: &str, s: &mut Settings) -> std::io::Result<()> {
-        for line in fs::read_to_string(self.file(name, "txt"))?.lines() {
+        let text = fs::read_to_string(self.file(name, "txt"))?;
+        // Presets saved before pixel selection always pressed the centre.
+        if text.lines().any(|l| l.split_once('=').is_some_and(|(k,_)| k.trim() == "image")) {
+            s.click_pixel = Default::default();
+        }
+        for line in text.lines() {
             let Some((k, v)) = line.split('#').next().unwrap_or("").split_once('=') else { continue };
             if belongs(k.trim()) { s.set(current_name(k.trim()), v); }
         }

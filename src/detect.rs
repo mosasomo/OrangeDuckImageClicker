@@ -85,6 +85,8 @@ impl Rules {
 pub struct Detector {
     /// The user's own picture. Err: it is set but cannot be used, so nothing is found.
     template: Option<Result<Template, ()>>,
+    source: (usize, usize),
+    pixel: crate::settings::Pixel,
     min_score: f32,
     /// The last best match of the picture, even if it was too weak.
     pub best: Option<Match>,
@@ -95,7 +97,7 @@ pub struct Detector {
 
 impl Detector {
     pub fn new(s: &Settings) -> Self {
-        Detector { template: None, min_score: s.image_match as f32 / 100.0, best: None, rules: Rules::new(s), grid: Vec::new(), stack: Vec::new() }
+        Detector { template: None, source: (0,0), pixel: s.click_pixel, min_score: s.image_match as f32 / 100.0, best: None, rules: Rules::new(s), grid: Vec::new(), stack: Vec::new() }
     }
 
     /// Also loads the picture, if one is set. Returns what is wrong with it, if anything.
@@ -103,10 +105,17 @@ impl Detector {
         let mut d = Self::new(s);
         if s.image.eq_ignore_ascii_case("none") { return (d, None); }
         let made = Image::load(&folder.join(&s.image)).ok_or(format!("Could not open the image \"{}\".", s.image))
-            .and_then(|i| Template::new(&i, s.image_round, s.image_size_range));
+            .and_then(|i| { d.source = (i.w,i.h); Template::new(&i, s.image_round, s.image_size_range) });
         let problem = made.as_ref().err().cloned();
         d.template = Some(made.map_err(|_| ()));
         (d, problem)
+    }
+
+    /// Keep the outline centred on the match, independently of the press point.
+    pub fn target(&self, b: Button) -> Button {
+        if !self.uses_image() || self.pixel.0.is_none() { return b; }
+        let (x,y) = self.pixel.scaled(self.source, (b.w as usize,b.h as usize));
+        Button { x: b.x - b.w/2 + x as i32, y: b.y - b.h/2 + y as i32, ..b }
     }
 
     pub fn uses_image(&self) -> bool { self.template.is_some() }
@@ -221,6 +230,17 @@ mod tests {
 
     fn near(b: Button, x: i32, y: i32, tol: i32) {
         assert!((b.x - x).abs() <= tol && (b.y - y).abs() <= tol, "{b:?}, wanted {x},{y}");
+    }
+
+    #[test]
+    fn target_is_relative_to_match() {
+        let mut d = Detector::new(&Settings::default());
+        let b = Button { x: 240, y: -75, w: 80, h: 50 };
+        d.pixel = crate::settings::Pixel(Some((19,0)));
+        assert_eq!(d.target(b), b);
+        d.source = (20,25);
+        d.template = Some(Err(()));
+        assert_eq!(d.target(b), Button { x: 279, y: -100, ..b });
     }
 
     #[test]

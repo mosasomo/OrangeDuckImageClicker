@@ -63,7 +63,7 @@ const IMAGE_FILE: &str = "button-image.png";
 const AREA: [&str; 4] = ["search_left", "search_top", "search_right", "search_bottom"];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Action { Page(usize), Switch(usize), Slide(usize, usize), Type(usize), Catch(usize), Reset, Map, Pick, WholeArea, Start, Stop, Minimise, Close, Apps, App(usize), ChooseImage, PasteImage, TestImage, NoImage, RestoreAll, Undo, Ready(usize), Load(usize), Delete(usize), NameBox, SavePreset }
+enum Action { Button(usize, &'static str), Pixel, Center, Page(usize), Switch(usize), Slide(usize, usize), Type(usize), Catch(usize), Reset, Map, Pick, WholeArea, Start, Stop, Minimise, Close, Apps, App(usize), ChooseImage, PasteImage, TestImage, NoImage, RestoreAll, Undo, Ready(usize), Load(usize), Delete(usize), NameBox, SavePreset }
 
 /// What dragging in the small map does: draw a new box from a point, move the box, or move some edges.
 #[derive(Clone, Copy)]
@@ -234,6 +234,12 @@ struct App {
 const PREVIEW_TIMER: usize = 2;
 const PRESETS: &str = "Presets";
 
+fn preview_pixel(pos: i32, span: i32, source: usize) -> usize {
+    if span == 1 { return source/2; }
+    let n = (span-1) as usize;
+    (pos as usize * (source-1) + n/2) / n
+}
+
 fn field(i: usize) -> &'static Field { &Settings::FIELDS[i] }
 
 impl App {
@@ -273,7 +279,7 @@ impl App {
         let (name, value) = (field(i).name, presets::restore_value(field(i).name));
         let kind = if presets::recommended(name).is_some() { "recommended" } else { "default" };
         if field(i).kind == Kind::Key {
-            if let Some(o) = Settings::FIELDS.iter().find(|o| o.kind == Kind::Key && o.name != name && self.set.get(o.name) == value) {
+            if let Some(o) = Settings::FIELDS.iter().find(|o| matches!(o.kind, Kind::Key | Kind::Press) && o.name != name && self.set.get(o.name) == value) {
                 self.note = format!("The default, {value}, is already used for \"{}\".", label(o.name));
                 return;
             }
@@ -315,12 +321,33 @@ impl App {
         true
     }
 
+    fn set_image(&mut self, name: &str) {
+        self.sync();
+        self.set.click_pixel = Default::default();
+        self.set.image = name.into();
+        self.before = None;
+        self.file.save(&self.set);
+    }
+
+    fn move_pixel(&mut self, vk: u16) {
+        let Some(img) = self.image.as_ref() else { return };
+        let (mut x,mut y) = self.set.click_pixel.at((img.w,img.h));
+        match vk {
+            VK_LEFT => x = x.saturating_sub(1),
+            VK_RIGHT => x = (x+1).min(img.w-1),
+            VK_UP => y = y.saturating_sub(1),
+            VK_DOWN => y = (y+1).min(img.h-1),
+            _ => return,
+        }
+        self.change_named("click_pixel", &format!("{x},{y}"));
+    }
+
     fn use_image(&mut self, img: Option<Image>) {
         self.page = self.pages.iter().position(|p| page_name(p) == "Image").unwrap_or(0);
         let Some(img) = img else { self.note = "That is not a picture this program can read.".into(); return };
         if let Err(e) = template::Template::new(&img, self.set.image_round, self.set.image_size_range) { self.note = e; return; }
         if !img.save_png(&self.file.folder().join(IMAGE_FILE)) { self.note = "Could not save the picture next to the program.".into(); return; }
-        self.change_named("image", IMAGE_FILE);
+        self.set_image(IMAGE_FILE);
         self.image_time = None;
         self.refresh_image();
         self.note = if img.w > 500 || img.h > 500 { "Saved, but this looks like a whole screenshot. Cut out only the button for good results.".into() }
@@ -504,6 +531,14 @@ impl App {
         let naming = self.naming.take();
         let Some((a, action)) = hit else { return };
         match action {
+            Action::Button(i, name) => self.change(i, name),
+            Action::Center => self.change_named("click_pixel", "center"),
+            Action::Pixel => if let Some(img) = &self.image {
+                let px = preview_pixel(x-a.x, a.w, img.w);
+                let py = preview_pixel(y-a.y, a.h, img.h);
+                self.change_named("click_pixel", &format!("{px},{py}"));
+                self.note = "Use the arrow keys to move the target one pixel at a time.".into();
+            },
             Action::Page(p) => {
                 self.page = p;
                 self.scroll = 0;
@@ -536,7 +571,7 @@ impl App {
             Action::ChooseImage | Action::TestImage => unsafe { PostMessageW(WINDOW.load(Relaxed) as HWND, WM_FILE_DIALOG, (action == Action::TestImage) as usize, 0); },
             Action::PasteImage => self.paste(),
             Action::NoImage => {
-                self.change_named("image", "none");
+                self.set_image("none");
                 self.refresh_image();
                 self.note = "Now looking for the orange button again.".into();
             }
@@ -610,9 +645,11 @@ impl App {
         let Some(i) = self.catching.take() else { return };
         if vk == VK_ESCAPE as u32 { return; }
         let name = Key { mods, vk }.to_string();
-        if name.ends_with('?') {
+        if field(i).kind == Kind::Press && mods != 0 {
+            self.note = "Choose one key without modifiers.".into();
+        } else if name.ends_with('?') {
             self.note = "That key cannot be used. Try F1-F24, a letter, a number, or Insert.".into();
-        } else if let Some(f) = Settings::FIELDS.iter().find(|f| f.kind == Kind::Key && f.name != field(i).name && self.set.get(f.name) == name) {
+        } else if let Some(f) = Settings::FIELDS.iter().find(|f| matches!(f.kind, Kind::Key | Kind::Press) && f.name != field(i).name && self.set.get(f.name) == name) {
             self.note = format!("{name} is already used for \"{}\".", label(f.name));
         } else {
             self.change(i, &name);
@@ -676,13 +713,30 @@ impl App {
             let m = Area { x: LEFT, y: 50, w: 150, h: 100 };
             c.block(m.x - 3, m.y - 3, m.w + 6, m.h + 6, MAT);
             if let Some(i) = &self.image {
-                // Fit into the frame, in the middle; never enlarge.
-                let k = (m.w as f32 / i.w as f32).min(m.h as f32 / i.h as f32).min(1.0);
+                // Sample the same source pixels that a click will select.
+                let k = (m.w as f32 / i.w as f32).min(m.h as f32 / i.h as f32);
                 let (w, h) = (((i.w as f32 * k) as i32).max(1), ((i.h as f32 * k) as i32).max(1));
+                let a = Area { x: m.x+(m.w-w)/2, y: m.y+(m.h-h)/2, w,h };
                 for py in 0..h { for px in 0..w {
-                    let p = i.px[(py as usize * i.h / h as usize) * i.w + px as usize * i.w / w as usize];
-                    if p >> 24 >= 128 { c.rect(m.x + (m.w - w) / 2 + px, m.y + (m.h - h) / 2 + py, 1, 1, p & 0xFFFFFF); }
+                    let p = i.px[preview_pixel(py,h,i.h)*i.w + preview_pixel(px,w,i.w)];
+                    if p >> 24 >= 128 { c.rect(a.x+px, a.y+py, 1, 1, p & 0xFFFFFF); }
                 } }
+                self.hits.push((a, Action::Pixel));
+                let (px,py) = self.set.click_pixel.at((i.w,i.h));
+                let mark = |v: usize, size: usize, span: i32| ((v*(span-1) as usize + (size-1)/2)/(size-1).max(1)) as i32;
+                let (x,y) = (a.x+mark(px,i.w,w), a.y+mark(py,i.h,h));
+                for (d,color) in [(1,INK),(0,GREEN)] {
+                    for sign in [-1,1] {
+                        c.rect(x+sign*4-1-d,y-d,3+2*d,1+2*d,color);
+                        c.rect(x-d,y+sign*4-1-d,1+2*d,3+2*d,color);
+                    }
+                }
+                c.line(&format!("Pixel {px}, {py}"), LEFT, 154, 150, 20, GREEN, true, DT_CENTER);
+                c.line("Click image to aim", CTRL, 154, 137, 20, DIM, false, DT_CENTER);
+                let center = Area { x: RIGHT-62, y: 155, w: 62, h: 18 };
+                c.block(center.x, center.y, center.w, center.h, if center.has(mx,my) { CREAM } else { STEEL });
+                c.line("Center", center.x, center.y, center.w, center.h, INK, true, DT_CENTER);
+                self.hits.push((center, Action::Center));
             } else {
                 let none = self.set.image.eq_ignore_ascii_case("none");
                 c.text(if none { "No picture.\nLooking for the\norange button." } else { "The picture file\nis missing." }, Area { x: m.x, y: m.y + 28, w: m.w, h: 60 }, DIM, false, DT_CENTER);
@@ -696,9 +750,9 @@ impl App {
                 c.line(text, a.x, a.y, a.w, a.h, if main { INK } else { CREAM }, true, DT_CENTER);
                 self.hits.push((a, action));
             }
-            y = 162;
+            y = 175;
         }
-        for (i, f) in Settings::FIELDS.iter().enumerate().filter(|(_, f)| f.section == self.pages[self.page] && f.name != "image") {
+        for (i, f) in Settings::FIELDS.iter().enumerate().filter(|(_, f)| f.section == self.pages[self.page] && !matches!(f.name, "image" | "click_pixel")) {
             let value = self.set.get(f.name);
             let h = if f.kind == Kind::Color { 48 } else if area_page { 20 } else { 28 };
             let row = Area { x: SIDE + 14, y, w: W - SIDE - 26, h };
@@ -711,6 +765,22 @@ impl App {
             let mid = y + 14;
             let typed = self.typing.as_ref().filter(|(t, _)| *t == i).map(|(_, s)| format!("{s}_"));
             match f.kind {
+                Kind::Press => {
+                    let keyboard = matches!(self.set.on_find, settings::Press::Keyboard(_));
+                    let clash = keyboard && Settings::FIELDS.iter().any(|o| o.kind == Kind::Key && self.set.get(o.name) == value);
+                    for (offset,width,name) in [(0,40,"Left"),(43,44,"Right"),(90,52,"Middle"),(145,55,"Key")] {
+                        let a = Area { x: CTRL+offset, y: y+3, w: width, h: 22 };
+                        let key = name == "Key";
+                        let active = if key { keyboard } else { name == value };
+                        let title = if key && self.catching == Some(i) { "..." } else if active {
+                            match value.as_str() { "PageDown" => "PgDn", "ScrollLock" => "ScrLk", _ => &value }
+                        } else { name };
+                        let fill = if key && clash { 0xE8505B } else if active { ORANGE } else if a.has(mx,my) { CREAM } else { STEEL };
+                        c.block(a.x,a.y,a.w,a.h,fill);
+                        c.line(title,a.x,a.y,a.w,a.h,INK,true,DT_CENTER);
+                        self.hits.push((a, if key { Action::Catch(i) } else { Action::Button(i,name) }));
+                    }
+                }
                 Kind::Switch => {
                     let on = value == "on";
                     let a = Area { x: RIGHT - 44, y: y + 5, w: 44, h: 18 };
@@ -753,7 +823,7 @@ impl App {
                 Kind::Key => {
                     let b = Area { x: RIGHT - 130, y: y + 3, w: 130, h: 22 };
                     let wait = self.catching == Some(i);
-                    let clash = Settings::FIELDS.iter().any(|o| o.kind == Kind::Key && o.name != f.name && self.set.get(o.name) == value);
+                    let clash = Settings::FIELDS.iter().any(|o| matches!(o.kind, Kind::Key | Kind::Press) && o.name != f.name && self.set.get(o.name) == value);
                     c.block(b.x, b.y, b.w, b.h, if wait { ORANGE } else if clash { 0xE8505B } else if b.has(mx, my) { CREAM } else { STEEL });
                     c.rect(b.x + 3, b.y + b.h - 4, b.w - 6, 3, if wait { ORANGE_LO } else { 0x7A849C });
                     c.line(if wait { "press a key..." } else { &value }, b.x + 4, b.y, b.w - 8, b.h - 3, INK, true, DT_CENTER);
@@ -881,7 +951,8 @@ impl App {
         let hovered = hovered.as_deref();
         if self.note != self.shown_note { (self.shown_note, self.note_time) = (self.note.clone(), std::time::Instant::now()); }
         let fresh = !self.note.is_empty() && (hovered.is_none() || self.delete_asked.is_some() || self.note_time.elapsed().as_secs() < 4);
-        let help = if self.catching.is_some() { "Press the new shortcut, for example Ctrl+B. Escape cancels." }
+        let help = if self.catching.is_some_and(|i| field(i).kind == Kind::Press) { "Press one key to send on a match. Escape cancels." }
+            else if self.catching.is_some() { "Press the new shortcut, for example Ctrl+B. Escape cancels." }
             else if self.apps.is_some() { "Choose the game. Scroll for more, or click outside the list to close it." }
             else if fresh { &self.note }
             else if self.pages[self.page] == PRESETS && hovered.is_none() { "Click a preset to use it. Your own presets keep everything except the shortcuts, also your picture." }
@@ -1029,6 +1100,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
                 ReleaseCapture();
             }
             WM_CAPTURECHANGED => app.up(),
+            WM_KEYDOWN if app.typing.is_none() && page_name(app.pages[app.page]) == "Image" => app.move_pixel(w as u16),
             WM_CHAR => {
                 if app.typing.is_none() && app.naming.is_none() && w == 22 { app.paste(); } // Ctrl+V
                 if app.naming.is_some() && w == 13 { app.save_preset(); }
@@ -1113,6 +1185,50 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
         SetForegroundWindow(hwnd);
     }
     if handled { 0 } else { DefWindowProcW(hwnd, msg, w, l) }
+}
+
+#[test]
+fn pick_and_reload_target() {
+    use std::fs;
+    let dir = std::env::temp_dir().join(format!("orangeduck-point-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let mut app = App::new();
+    app.file.path = dir.join("settings.txt");
+    app.set = Settings::default();
+    app.page = app.pages.iter().position(|p| *p == "Pressing").unwrap();
+    app.draw();
+    app.down(355,88);
+    assert_eq!(app.set.get("on_find"), "Right");
+    let frame: Vec<u32> = include_bytes!("../../tests/pump.bgra").chunks_exact(4)
+        .map(|p| u32::from_le_bytes(p.try_into().unwrap()) | 0xff000000).collect();
+    let px = (79..219).flat_map(|y| frame[y*413+124..y*413+270].iter().copied()).collect();
+    app.use_image(Some(Image { w:146,h:140,px }));
+    app.draw();
+    let a = app.hits.iter().find(|(_,action)| *action == Action::Pixel).unwrap().0;
+    app.down(a.x, a.y+a.h-1);
+    app.move_pixel(VK_RIGHT);
+    app.move_pixel(VK_UP);
+    assert_eq!(app.set.get("click_pixel"), "1,138");
+    app.presets().save("target",&app.set).unwrap();
+    app.down(480,164);
+    assert_eq!(app.set.get("click_pixel"), "center");
+    let mut loaded = Settings::default();
+    app.presets().load("target", &mut loaded).unwrap();
+    assert_eq!(loaded.get("on_find"), "Right");
+    let (mut detector, err) = detect::Detector::load(&loaded,&dir);
+    assert!(err.is_none());
+    let b = detector.find(&frame,413,frame.len()/413).unwrap();
+    let point = detector.target(b);
+    assert_eq!((point.x,point.y), (125,217));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn preview_includes_both_edges() {
+    for size in [8, 150, 301] {
+        assert_eq!(preview_pixel(0,150,size), 0);
+        assert_eq!(preview_pixel(149,150,size), size-1);
+    }
 }
 
 /// Saves every page as a picture, to check the look without opening a window.
